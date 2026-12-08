@@ -1,0 +1,22 @@
+[package]
+name = "arara_cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "arara"
+path = "src/main.rs"
+
+[[test]]
+name = "e2e"
+path = "../../tests/e2e.rs"
+
+[dependencies]
+arara_codegen.workspace = true
+arara_ir.workspace = true
+arara_syntax.workspace = true
+arara_types.workspace = true
+cc.workspace = true
+clap.workspace = true
+thiserror.workspace = true

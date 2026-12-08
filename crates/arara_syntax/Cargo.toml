@@ -1,0 +1,13 @@
+[package]
+name = "arara_syntax"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ariadne.workspace = true
+logos.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+insta.workspace = true

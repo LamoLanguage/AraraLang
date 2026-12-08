@@ -1,0 +1,9 @@
+[package]
+name = "arara_ir"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+arara_syntax.workspace = true
+arara_types.workspace = true
