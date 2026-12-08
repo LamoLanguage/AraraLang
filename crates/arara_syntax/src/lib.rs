@@ -4,7 +4,10 @@ pub mod lexer;
 pub mod parser;
 pub mod span;
 
-pub use ast::{BinaryOp, Block, Expr, ExprKind, Function, Item, Param, Program, Stmt, UnaryOp};
+pub use ast::{
+    BinaryOp, Block, ElseBranch, Expr, ExprKind, Function, Item, Param, Program, Stmt, TypeRef,
+    UnaryOp,
+};
 pub use diagnostics::render_diagnostic;
 pub use lexer::{LexError, Token, TokenKind, lex};
 pub use parser::{ParseError, parse};
@@ -40,7 +43,8 @@ impl SyntaxError {
 }
 
 pub fn parse_source(source: &str) -> Result<Program, Vec<SyntaxError>> {
-    let tokens = lex(source).map_err(|errs| errs.into_iter().map(SyntaxError::Lex).collect::<Vec<_>>())?;
+    let tokens =
+        lex(source).map_err(|errs| errs.into_iter().map(SyntaxError::Lex).collect::<Vec<_>>())?;
     parse(&tokens, source.len()).map_err(|err| vec![SyntaxError::Parse(err)])
 }
 
@@ -162,6 +166,45 @@ mod tests {
         let Item::Function(f) = &program.items[0];
         assert_eq!(f.name, "main");
         assert_eq!(f.body.stmts.len(), 1);
+    }
+
+    #[test]
+    fn parses_variables_control_flow_and_functions() {
+        let src = r#"
+fn fib(n: int) -> int {
+    if n <= 1 {
+        return n
+    }
+    fib(n - 1) + fib(n - 2)
+}
+
+fn main() {
+    let limit = 7
+    var i = 0
+    while i < limit {
+        print(fib(i))
+        i += 1
+    }
+}
+"#;
+        let program = parse_source(src).expect("should parse milestone 2 syntax");
+        assert_eq!(program.items.len(), 2);
+    }
+
+    #[test]
+    fn parses_if_else_on_next_line() {
+        let src = r#"
+fn abs(x: int) -> int {
+    if x < 0 {
+        -x
+    }
+    else {
+        x
+    }
+}
+"#;
+        let program = parse_source(src).expect("should parse else on newline");
+        assert_eq!(program.items.len(), 1);
     }
 
     #[test]

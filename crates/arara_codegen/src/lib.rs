@@ -15,7 +15,9 @@ mod tests {
         let ir = IrModule {
             functions: vec![IrFunction {
                 name: "main".to_string(),
+                params: Vec::new(),
                 ret: IrType::Void,
+                vars: Vec::new(),
                 blocks: vec![BasicBlock {
                     id: BlockId(0),
                     insts: vec![

@@ -9,6 +9,36 @@ pub enum TokenKind {
     #[token("fn")]
     Fn,
 
+    #[token("let")]
+    Let,
+
+    #[token("var")]
+    Var,
+
+    #[token("if")]
+    If,
+
+    #[token("else")]
+    Else,
+
+    #[token("while")]
+    While,
+
+    #[token("break")]
+    Break,
+
+    #[token("continue")]
+    Continue,
+
+    #[token("return")]
+    Return,
+
+    #[token("true")]
+    True,
+
+    #[token("false")]
+    False,
+
     #[regex(r"[0-9]+", |lex| lex.slice().parse::<i64>().ok())]
     Int(i64),
 
@@ -17,6 +47,51 @@ pub enum TokenKind {
 
     #[token("->")]
     Arrow,
+
+    #[token("==")]
+    EqEq,
+
+    #[token("!=")]
+    BangEq,
+
+    #[token("<=")]
+    LtEq,
+
+    #[token(">=")]
+    GtEq,
+
+    #[token("&&")]
+    AndAnd,
+
+    #[token("||")]
+    OrOr,
+
+    #[token("+=")]
+    PlusEq,
+
+    #[token("-=")]
+    MinusEq,
+
+    #[token("*=")]
+    StarEq,
+
+    #[token("/=")]
+    SlashEq,
+
+    #[token("%=")]
+    PercentEq,
+
+    #[token("=")]
+    Eq,
+
+    #[token("<")]
+    Lt,
+
+    #[token(">")]
+    Gt,
+
+    #[token("!")]
+    Bang,
 
     #[token("+")]
     Plus,

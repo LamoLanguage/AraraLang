@@ -1,4 +1,7 @@
-use crate::ast::{BinaryOp, Block, Expr, ExprKind, Function, Item, Param, Program, Stmt, UnaryOp};
+use crate::ast::{
+    BinaryOp, Block, ElseBranch, Expr, ExprKind, Function, Item, Param, Program, Stmt, TypeRef,
+    UnaryOp,
+};
 use crate::lexer::{Token, TokenKind};
 use crate::span::Span;
 
@@ -70,9 +73,7 @@ impl<'a, 'src> Parser<'a, 'src> {
                 }
                 self.skip_newlines();
             }
-            let end = stmts.last().map_or(start, |s| match s {
-                Stmt::Expr { span, .. } => *span,
-            });
+            let end = stmts.last().map_or(start, stmt_span);
             let body_span = start.merge(end);
             Ok(Program {
                 items: vec![Item::Function(Function {
@@ -102,10 +103,12 @@ impl<'a, 'src> Parser<'a, 'src> {
                 self.skip_newlines();
                 let (param_name, p_start) = self.expect_ident("expected parameter name")?;
                 self.expect(&TokenKind::Colon, "expected `:` after parameter name")?;
-                let (param_ty, p_end) = self.expect_ident("expected parameter type")?;
+                let ty = self.parse_type_ref()?;
+                let p_end = ty.span;
                 params.push(Param {
                     name: param_name,
-                    ty: param_ty,
+                    name_span: p_start,
+                    ty,
                     span: p_start.merge(p_end),
                 });
                 self.skip_newlines();
@@ -122,8 +125,7 @@ impl<'a, 'src> Parser<'a, 'src> {
         self.expect(&TokenKind::RParen, "expected `)` after parameters")?;
 
         let return_type = if self.match_kind(&TokenKind::Arrow) {
-            let (ty, _) = self.expect_ident("expected return type after `->`")?;
-            Some(ty)
+            Some(self.parse_type_ref()?)
         } else {
             None
         };
@@ -140,6 +142,11 @@ impl<'a, 'src> Parser<'a, 'src> {
             body,
             span,
         })
+    }
+
+    fn parse_type_ref(&mut self) -> Result<TypeRef, ParseError> {
+        let (name, span) = self.expect_ident("expected type name")?;
+        Ok(TypeRef { name, span })
     }
 
     fn parse_block(&mut self) -> Result<Block, ParseError> {
@@ -179,9 +186,106 @@ impl<'a, 'src> Parser<'a, 'src> {
     }
 
     fn parse_stmt(&mut self) -> Result<Stmt, ParseError> {
-        let expr = self.parse_expr()?;
-        let span = expr.span;
-        Ok(Stmt::Expr { expr, span })
+        let Some(tok) = self.peek().cloned() else {
+            return Err(ParseError {
+                message: "unexpected end of input".to_string(),
+                label: "expected a statement here".to_string(),
+                span: self.eof_span(),
+            });
+        };
+
+        match tok.kind {
+            TokenKind::Let | TokenKind::Var => self.parse_let_or_var(),
+            TokenKind::While => self.parse_while(),
+            TokenKind::Break => {
+                self.advance();
+                Ok(Stmt::Break { span: tok.span })
+            }
+            TokenKind::Continue => {
+                self.advance();
+                Ok(Stmt::Continue { span: tok.span })
+            }
+            TokenKind::Return => self.parse_return(),
+            TokenKind::Ident => {
+                if let Some(assign_op) = self.peek_assign_op_at(1) {
+                    self.parse_assign(assign_op)
+                } else {
+                    let expr = self.parse_expr()?;
+                    let span = expr.span;
+                    Ok(Stmt::Expr { expr, span })
+                }
+            }
+            _ => {
+                let expr = self.parse_expr()?;
+                let span = expr.span;
+                Ok(Stmt::Expr { expr, span })
+            }
+        }
+    }
+
+    fn parse_let_or_var(&mut self) -> Result<Stmt, ParseError> {
+        let kw = self.peek().cloned().expect("checked");
+        let mutable = kw.kind == TokenKind::Var;
+        self.advance();
+
+        let (name, name_span) = self.expect_ident("expected variable name")?;
+        let ty = if self.match_kind(&TokenKind::Colon) {
+            Some(self.parse_type_ref()?)
+        } else {
+            None
+        };
+
+        self.expect(&TokenKind::Eq, "expected `=` in variable declaration")?;
+        self.skip_newlines();
+        let value = self.parse_expr()?;
+        let span = kw.span.merge(value.span);
+
+        Ok(Stmt::Let {
+            name,
+            name_span,
+            mutable,
+            ty,
+            value,
+            span,
+        })
+    }
+
+    fn parse_assign(&mut self, op: Option<BinaryOp>) -> Result<Stmt, ParseError> {
+        let (target, target_span) = self.expect_ident("expected variable name")?;
+        self.advance(); // consume `=` or `+=`, etc.
+        self.skip_newlines();
+        let value = self.parse_expr()?;
+        let span = target_span.merge(value.span);
+        Ok(Stmt::Assign {
+            target,
+            target_span,
+            op,
+            value,
+            span,
+        })
+    }
+
+    fn parse_while(&mut self) -> Result<Stmt, ParseError> {
+        let kw = self.expect(&TokenKind::While, "expected `while`")?;
+        let cond = self.parse_expr()?;
+        self.skip_newlines();
+        let body = self.parse_block()?;
+        let span = kw.span.merge(body.span);
+        Ok(Stmt::While { cond, body, span })
+    }
+
+    fn parse_return(&mut self) -> Result<Stmt, ParseError> {
+        let kw = self.expect(&TokenKind::Return, "expected `return`")?;
+        let value = if self.is_eof()
+            || self.check(&TokenKind::Newline)
+            || self.check(&TokenKind::RBrace)
+        {
+            None
+        } else {
+            Some(self.parse_expr()?)
+        };
+        let span = value.as_ref().map_or(kw.span, |v| kw.span.merge(v.span));
+        Ok(Stmt::Return { value, span })
     }
 
     fn parse_expr(&mut self) -> Result<Expr, ParseError> {
@@ -193,7 +297,7 @@ impl<'a, 'src> Parser<'a, 'src> {
 
         loop {
             if self.check(&TokenKind::LParen) {
-                let l_bp = 7;
+                let l_bp = 13;
                 if l_bp < min_bp {
                     break;
                 }
@@ -243,6 +347,20 @@ impl<'a, 'src> Parser<'a, 'src> {
                     span: tok.span,
                 })
             }
+            TokenKind::True => {
+                self.advance();
+                Ok(Expr {
+                    kind: ExprKind::Bool(true),
+                    span: tok.span,
+                })
+            }
+            TokenKind::False => {
+                self.advance();
+                Ok(Expr {
+                    kind: ExprKind::Bool(false),
+                    span: tok.span,
+                })
+            }
             TokenKind::Ident => {
                 self.advance();
                 Ok(Expr {
@@ -250,19 +368,25 @@ impl<'a, 'src> Parser<'a, 'src> {
                     span: tok.span,
                 })
             }
-            TokenKind::Minus => {
+            TokenKind::Minus | TokenKind::Bang => {
+                let op = if tok.kind == TokenKind::Minus {
+                    UnaryOp::Neg
+                } else {
+                    UnaryOp::Not
+                };
                 self.advance();
                 self.skip_newlines();
-                let rhs = self.parse_expr_bp(5)?;
+                let rhs = self.parse_expr_bp(11)?;
                 let span = tok.span.merge(rhs.span);
                 Ok(Expr {
                     kind: ExprKind::Unary {
-                        op: UnaryOp::Neg,
+                        op,
                         expr: Box::new(rhs),
                     },
                     span,
                 })
             }
+            TokenKind::If => self.parse_if_expr(),
             TokenKind::LParen => {
                 self.advance();
                 self.skip_newlines();
@@ -281,6 +405,40 @@ impl<'a, 'src> Parser<'a, 'src> {
                 span: tok.span,
             }),
         }
+    }
+
+    fn parse_if_expr(&mut self) -> Result<Expr, ParseError> {
+        let if_tok = self.expect(&TokenKind::If, "expected `if`")?;
+        let cond = self.parse_expr()?;
+        self.skip_newlines();
+        let then_block = self.parse_block()?;
+
+        let mut end_span = then_block.span;
+        let else_branch = if self.peek_next_non_newline_is(&TokenKind::Else) {
+            self.skip_newlines();
+            self.expect(&TokenKind::Else, "expected `else`")?;
+            self.skip_newlines();
+            if self.check(&TokenKind::If) {
+                let elif = self.parse_if_expr()?;
+                end_span = elif.span;
+                Some(Box::new(ElseBranch::If(elif)))
+            } else {
+                let else_blk = self.parse_block()?;
+                end_span = else_blk.span;
+                Some(Box::new(ElseBranch::Block(else_blk)))
+            }
+        } else {
+            None
+        };
+
+        Ok(Expr {
+            kind: ExprKind::If {
+                cond: Box::new(cond),
+                then_block,
+                else_branch,
+            },
+            span: if_tok.span.merge(end_span),
+        })
     }
 
     fn parse_call(&mut self, callee: Expr) -> Result<Expr, ParseError> {
@@ -313,16 +471,49 @@ impl<'a, 'src> Parser<'a, 'src> {
         })
     }
 
+    fn peek_assign_op_at(&self, offset: usize) -> Option<Option<BinaryOp>> {
+        let tok = self.tokens.get(self.pos + offset)?;
+        match tok.kind {
+            TokenKind::Eq => Some(None),
+            TokenKind::PlusEq => Some(Some(BinaryOp::Add)),
+            TokenKind::MinusEq => Some(Some(BinaryOp::Sub)),
+            TokenKind::StarEq => Some(Some(BinaryOp::Mul)),
+            TokenKind::SlashEq => Some(Some(BinaryOp::Div)),
+            TokenKind::PercentEq => Some(Some(BinaryOp::Mod)),
+            _ => None,
+        }
+    }
+
     fn peek_infix_op(&self) -> Option<(BinaryOp, u8, u8)> {
         let tok = self.peek()?;
         match tok.kind {
-            TokenKind::Plus => Some((BinaryOp::Add, 1, 2)),
-            TokenKind::Minus => Some((BinaryOp::Sub, 1, 2)),
-            TokenKind::Star => Some((BinaryOp::Mul, 3, 4)),
-            TokenKind::Slash => Some((BinaryOp::Div, 3, 4)),
-            TokenKind::Percent => Some((BinaryOp::Mod, 3, 4)),
+            TokenKind::OrOr => Some((BinaryOp::Or, 1, 2)),
+            TokenKind::AndAnd => Some((BinaryOp::And, 3, 4)),
+            TokenKind::EqEq => Some((BinaryOp::Eq, 5, 6)),
+            TokenKind::BangEq => Some((BinaryOp::Neq, 5, 6)),
+            TokenKind::Lt => Some((BinaryOp::Lt, 5, 6)),
+            TokenKind::LtEq => Some((BinaryOp::Le, 5, 6)),
+            TokenKind::Gt => Some((BinaryOp::Gt, 5, 6)),
+            TokenKind::GtEq => Some((BinaryOp::Ge, 5, 6)),
+            TokenKind::Plus => Some((BinaryOp::Add, 7, 8)),
+            TokenKind::Minus => Some((BinaryOp::Sub, 7, 8)),
+            TokenKind::Star => Some((BinaryOp::Mul, 9, 10)),
+            TokenKind::Slash => Some((BinaryOp::Div, 9, 10)),
+            TokenKind::Percent => Some((BinaryOp::Mod, 9, 10)),
             _ => None,
         }
+    }
+
+    fn peek_next_non_newline_is(&self, kind: &TokenKind) -> bool {
+        let mut idx = self.pos;
+        while let Some(tok) = self.tokens.get(idx) {
+            if tok.kind == TokenKind::Newline {
+                idx += 1;
+                continue;
+            }
+            return &tok.kind == kind;
+        }
+        false
     }
 
     fn skip_newlines(&mut self) {
@@ -414,5 +605,17 @@ impl<'a, 'src> Parser<'a, 'src> {
 
     fn eof_span(&self) -> Span {
         Span::new(self.source_len, self.source_len)
+    }
+}
+
+fn stmt_span(stmt: &Stmt) -> Span {
+    match stmt {
+        Stmt::Let { span, .. }
+        | Stmt::Assign { span, .. }
+        | Stmt::While { span, .. }
+        | Stmt::Break { span }
+        | Stmt::Continue { span }
+        | Stmt::Return { span, .. }
+        | Stmt::Expr { span, .. } => *span,
     }
 }
