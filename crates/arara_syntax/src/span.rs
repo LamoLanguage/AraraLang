@@ -18,6 +18,13 @@ impl Span {
         }
     }
 
+    pub const fn offset(self, delta: usize) -> Self {
+        Self {
+            start: self.start + delta,
+            end: self.end + delta,
+        }
+    }
+
     pub const fn as_range(self) -> Range<usize> {
         self.start..self.end
     }

@@ -80,11 +80,44 @@ fn main() {
 }
 ```
 
+## Example (Milestone 3)
+
+```text
+struct User {
+    name: str
+    age: int
+}
+
+fn greet(u: User) -> str {
+    "Hello, {u.name}!"
+}
+
+fn main() {
+    let users = [User("Ana", 30), User("Leo", 15)]
+
+    for u in users {
+        if u.age >= 18 {
+            print(greet(u))
+        }
+    }
+
+    let names = ["Ana", "Leo"]
+    var more = names
+    more.push("Mia")
+    print("Names: {more.len()}, original: {names.len()}")
+}
+```
+
+Strings, lists and structs are reference-counted and copy-on-write, so mutating
+an alias never changes the original value. Set `ARARA_CHECK_LEAKS=1` when running
+a compiled program to report any reference-counted allocations that outlive
+`main`.
+
 ## Roadmap
 
 - [x] **Milestone 1 — Calculator**: Integer arithmetic and `print` compiled to a native binary.
 - [x] **Milestone 2 — Basics**: `let`/`var` variables, `bool`, comparisons, logical operators, `if`/`else`, `while`/`break`/`continue`, `return`, user-defined functions, and type checking.
-- [ ] **Milestone 3 — Data**: `struct`, `str` (with interpolation), `List`, `for .. in`, and reference-counting / copy-on-write runtime.
+- [x] **Milestone 3 — Data**: `struct`, `str` (with interpolation), `List`, `for .. in`, and reference-counting / copy-on-write runtime.
 - [ ] **Milestone 4 — Expressiveness**: `enum`, `match`, `Option`, `Result`, `?`, and generics.
 - [ ] **Milestone 5 — Usability**: Modules, standard library, and `arara fmt`.
 - [ ] **Milestone 6 — Speed**: RC elision, inlining, and LLVM release backend.

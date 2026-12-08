@@ -13,6 +13,7 @@ pub struct VarId(pub u32);
 pub enum IrType {
     I64,
     Bool,
+    Ptr,
     Void,
 }
 
@@ -21,13 +22,21 @@ impl fmt::Display for IrType {
         match self {
             Self::I64 => write!(f, "i64"),
             Self::Bool => write!(f, "bool"),
+            Self::Ptr => write!(f, "ptr"),
             Self::Void => write!(f, "void"),
         }
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IrStructDef {
+    pub name: String,
+    pub rc_flags: Vec<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IrModule {
+    pub structs: Vec<IrStructDef>,
     pub functions: Vec<IrFunction>,
 }
 
@@ -57,12 +66,25 @@ pub enum Inst {
         dst: ValueId,
         value: bool,
     },
+    ConstStr {
+        dst: ValueId,
+        value: String,
+    },
+    NullPtr {
+        dst: ValueId,
+    },
     LoadVar {
         dst: ValueId,
         var: VarId,
     },
     StoreVar {
         var: VarId,
+        val: ValueId,
+    },
+    Retain {
+        val: ValueId,
+    },
+    Release {
         val: ValueId,
     },
     Neg {
@@ -84,6 +106,78 @@ pub enum Inst {
         op: IrCmpOp,
         lhs: ValueId,
         rhs: ValueId,
+    },
+    IntToStr {
+        dst: ValueId,
+        src: ValueId,
+    },
+    BoolToStr {
+        dst: ValueId,
+        src: ValueId,
+    },
+    StrConcat {
+        dst: ValueId,
+        lhs: ValueId,
+        rhs: ValueId,
+    },
+    StrEq {
+        dst: ValueId,
+        lhs: ValueId,
+        rhs: ValueId,
+    },
+    StrLen {
+        dst: ValueId,
+        src: ValueId,
+    },
+    ListNew {
+        dst: ValueId,
+        cap: usize,
+        elem_is_rc: bool,
+    },
+    ListLen {
+        dst: ValueId,
+        list: ValueId,
+    },
+    ListGet {
+        dst: ValueId,
+        list: ValueId,
+        index: ValueId,
+        elem_ty: IrType,
+    },
+    ListCow {
+        dst: ValueId,
+        list: ValueId,
+    },
+    ListPush {
+        list: ValueId,
+        val: ValueId,
+        elem_ty: IrType,
+    },
+    ListSet {
+        list: ValueId,
+        index: ValueId,
+        val: ValueId,
+        elem_ty: IrType,
+    },
+    StructNew {
+        dst: ValueId,
+        struct_id: u32,
+    },
+    StructCow {
+        dst: ValueId,
+        ptr: ValueId,
+    },
+    StructGet {
+        dst: ValueId,
+        ptr: ValueId,
+        field_idx: usize,
+        field_ty: IrType,
+    },
+    StructSet {
+        ptr: ValueId,
+        field_idx: usize,
+        val: ValueId,
+        field_ty: IrType,
     },
     Call {
         dst: Option<ValueId>,
@@ -130,6 +224,12 @@ pub enum Terminator {
 
 impl fmt::Display for IrModule {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for s in &self.structs {
+            writeln!(f, "struct {} {{ fields: {:?} }}", s.name, s.rc_flags)?;
+        }
+        if !self.structs.is_empty() && !self.functions.is_empty() {
+            writeln!(f)?;
+        }
         for (i, func) in self.functions.iter().enumerate() {
             if i > 0 {
                 writeln!(f)?;
@@ -166,8 +266,12 @@ impl fmt::Display for Inst {
         match self {
             Self::ConstInt { dst, value } => write!(f, "v{} = const.i64 {value}", dst.0),
             Self::ConstBool { dst, value } => write!(f, "v{} = const.bool {value}", dst.0),
+            Self::ConstStr { dst, value } => write!(f, "v{} = const.str {value:?}", dst.0),
+            Self::NullPtr { dst } => write!(f, "v{} = null.ptr", dst.0),
             Self::LoadVar { dst, var } => write!(f, "v{} = load ${}", dst.0, var.0),
             Self::StoreVar { var, val } => write!(f, "store ${}, v{}", var.0, val.0),
+            Self::Retain { val } => write!(f, "retain v{}", val.0),
+            Self::Release { val } => write!(f, "release v{}", val.0),
             Self::Neg { dst, src } => write!(f, "v{} = neg.i64 v{}", dst.0, src.0),
             Self::Not { dst, src } => write!(f, "v{} = not.bool v{}", dst.0, src.0),
             Self::BinOp { dst, op, lhs, rhs } => {
@@ -191,6 +295,63 @@ impl fmt::Display for Inst {
                 };
                 write!(f, "v{} = {op_str} v{}, v{}", dst.0, lhs.0, rhs.0)
             }
+            Self::IntToStr { dst, src } => write!(f, "v{} = int_to_str v{}", dst.0, src.0),
+            Self::BoolToStr { dst, src } => write!(f, "v{} = bool_to_str v{}", dst.0, src.0),
+            Self::StrConcat { dst, lhs, rhs } => {
+                write!(f, "v{} = str.concat v{}, v{}", dst.0, lhs.0, rhs.0)
+            }
+            Self::StrEq { dst, lhs, rhs } => {
+                write!(f, "v{} = str.eq v{}, v{}", dst.0, lhs.0, rhs.0)
+            }
+            Self::StrLen { dst, src } => write!(f, "v{} = str.len v{}", dst.0, src.0),
+            Self::ListNew {
+                dst,
+                cap,
+                elem_is_rc,
+            } => write!(f, "v{} = list.new cap={cap} rc={elem_is_rc}", dst.0),
+            Self::ListLen { dst, list } => write!(f, "v{} = list.len v{}", dst.0, list.0),
+            Self::ListGet {
+                dst,
+                list,
+                index,
+                elem_ty,
+            } => write!(f, "v{} = list.get.{elem_ty} v{}[v{}]", dst.0, list.0, index.0),
+            Self::ListCow { dst, list } => write!(f, "v{} = list.cow v{}", dst.0, list.0),
+            Self::ListPush { list, val, .. } => write!(f, "list.push v{}, v{}", list.0, val.0),
+            Self::ListSet {
+                list,
+                index,
+                val,
+                elem_ty,
+            } => write!(
+                f,
+                "list.set.{elem_ty} v{}[v{}] = v{}",
+                list.0, index.0, val.0
+            ),
+            Self::StructNew { dst, struct_id } => {
+                write!(f, "v{} = struct.new #{struct_id}", dst.0)
+            }
+            Self::StructCow { dst, ptr } => write!(f, "v{} = struct.cow v{}", dst.0, ptr.0),
+            Self::StructGet {
+                dst,
+                ptr,
+                field_idx,
+                field_ty,
+            } => write!(
+                f,
+                "v{} = struct.get.{field_ty} v{}.{field_idx}",
+                dst.0, ptr.0
+            ),
+            Self::StructSet {
+                ptr,
+                field_idx,
+                val,
+                field_ty,
+            } => write!(
+                f,
+                "struct.set.{field_ty} v{}.{field_idx} = v{}",
+                ptr.0, val.0
+            ),
             Self::Call { dst, func, args } => {
                 if let Some(d) = dst {
                     write!(f, "v{} = ", d.0)?;

@@ -1,0 +1,21 @@
+fn main() {
+    var numbers = [1, 2, 3]
+    let snapshot = numbers
+
+    numbers[0] = 10
+    numbers.push(4)
+
+    print(snapshot.len())
+    print(numbers.len())
+    print(numbers[0])
+
+    let words = ["alpha", "beta"]
+    var alias = words
+    alias.push("gamma")
+
+    print(words.len())
+    print(alias.len())
+    for word in alias {
+        print(word)
+    }
+}

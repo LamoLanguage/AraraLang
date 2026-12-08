@@ -1,0 +1,41 @@
+struct User {
+    name: str
+    age: int
+}
+
+fn greet(u: User) -> str {
+    "Hello, {u.name}!"
+}
+
+fn total_age(users: [User]) -> int {
+    var sum = 0
+    for u in users {
+        sum += u.age
+    }
+    sum
+}
+
+fn main() {
+    let users = [User("Ana", 30), User("Leo", 15), User("Mia", 42)]
+    var adults = 0
+
+    for u in users {
+        if u.age >= 18 {
+            print(greet(u))
+            adults += 1
+        }
+    }
+
+    print("Adults: {adults}")
+    print("Total age: {total_age(users)}")
+
+    let backup = ["a", "b"]
+    var names = backup
+    names.push("c")
+    print(backup.len())
+    print(names.len())
+    print(names[2])
+
+    let empty: [int] = []
+    print(empty.is_empty())
+}

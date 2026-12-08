@@ -1,8 +1,8 @@
 use crate::ast::{
-    BinaryOp, Block, ElseBranch, Expr, ExprKind, Function, Item, Param, Program, Stmt, TypeRef,
-    UnaryOp,
+    BinaryOp, Block, ElseBranch, Expr, ExprKind, Function, Item, Param, Program, Stmt, StrPart,
+    StructDef, StructField, TypeRef, TypeRefKind, UnaryOp,
 };
-use crate::lexer::{Token, TokenKind};
+use crate::lexer::{Token, TokenKind, lex};
 use crate::span::Span;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,17 +34,18 @@ impl<'a, 'src> Parser<'a, 'src> {
             return Ok(Program { items: Vec::new() });
         }
 
-        if self.check(&TokenKind::Fn) {
+        if self.check(&TokenKind::Fn) || self.check(&TokenKind::Struct) {
             let mut items = Vec::new();
             while !self.is_eof() {
                 if self.check(&TokenKind::Fn) {
                     items.push(Item::Function(self.parse_function()?));
+                } else if self.check(&TokenKind::Struct) {
+                    items.push(Item::Struct(self.parse_struct()?));
                 } else {
                     let span = self.current_span();
                     return Err(ParseError {
-                        message: "unexpected top-level statement after function declaration"
-                            .to_string(),
-                        label: "expected `fn` declaration here".to_string(),
+                        message: "unexpected top-level statement outside of function".to_string(),
+                        label: "expected `fn` or `struct` declaration here".to_string(),
                         span,
                     });
                 }
@@ -55,10 +56,9 @@ impl<'a, 'src> Parser<'a, 'src> {
             let start = self.current_span();
             let mut stmts = Vec::new();
             while !self.is_eof() {
-                if self.check(&TokenKind::Fn) {
+                if self.check(&TokenKind::Fn) || self.check(&TokenKind::Struct) {
                     return Err(ParseError {
-                        message: "cannot mix top-level statements and `fn` declarations"
-                            .to_string(),
+                        message: "cannot mix top-level statements and declarations".to_string(),
                         label: "move top-level statements inside `fn main()`".to_string(),
                         span: self.current_span(),
                     });
@@ -89,6 +89,54 @@ impl<'a, 'src> Parser<'a, 'src> {
                 })],
             })
         }
+    }
+
+    fn parse_struct(&mut self) -> Result<StructDef, ParseError> {
+        let kw = self.expect(&TokenKind::Struct, "expected `struct`")?;
+        let (name, name_span) = self.expect_ident("expected struct name")?;
+        self.skip_newlines();
+        self.expect(&TokenKind::LBrace, "expected `{` after struct name")?;
+        self.skip_newlines();
+
+        let mut fields = Vec::new();
+        while !self.check(&TokenKind::RBrace) {
+            if self.is_eof() {
+                return Err(ParseError {
+                    message: "unclosed struct definition".to_string(),
+                    label: "expected `}`".to_string(),
+                    span: self.eof_span(),
+                });
+            }
+            let (field_name, f_span) = self.expect_ident("expected field name")?;
+            self.expect(&TokenKind::Colon, "expected `:` after field name")?;
+            let ty = self.parse_type_ref()?;
+            let span = f_span.merge(ty.span);
+            fields.push(StructField {
+                name: field_name,
+                name_span: f_span,
+                ty,
+                span,
+            });
+            if self.check(&TokenKind::RBrace) {
+                break;
+            }
+            if !self.eat_newlines() && !self.match_kind(&TokenKind::Comma) {
+                return Err(ParseError {
+                    message: "expected newline or `,` between struct fields".to_string(),
+                    label: "expected newline or `}`".to_string(),
+                    span: self.current_span(),
+                });
+            }
+            self.skip_newlines();
+        }
+
+        let close = self.expect(&TokenKind::RBrace, "expected `}` after struct fields")?;
+        Ok(StructDef {
+            name,
+            name_span,
+            fields,
+            span: kw.span.merge(close.span),
+        })
     }
 
     fn parse_function(&mut self) -> Result<Function, ParseError> {
@@ -145,8 +193,21 @@ impl<'a, 'src> Parser<'a, 'src> {
     }
 
     fn parse_type_ref(&mut self) -> Result<TypeRef, ParseError> {
-        let (name, span) = self.expect_ident("expected type name")?;
-        Ok(TypeRef { name, span })
+        if self.check(&TokenKind::LBracket) {
+            let open = self.expect(&TokenKind::LBracket, "expected `[`")?;
+            let elem = self.parse_type_ref()?;
+            let close = self.expect(&TokenKind::RBracket, "expected `]` after list element type")?;
+            Ok(TypeRef {
+                kind: TypeRefKind::List(Box::new(elem)),
+                span: open.span.merge(close.span),
+            })
+        } else {
+            let (name, span) = self.expect_ident("expected type name")?;
+            Ok(TypeRef {
+                kind: TypeRefKind::Named(name),
+                span,
+            })
+        }
     }
 
     fn parse_block(&mut self) -> Result<Block, ParseError> {
@@ -197,6 +258,7 @@ impl<'a, 'src> Parser<'a, 'src> {
         match tok.kind {
             TokenKind::Let | TokenKind::Var => self.parse_let_or_var(),
             TokenKind::While => self.parse_while(),
+            TokenKind::For => self.parse_for(),
             TokenKind::Break => {
                 self.advance();
                 Ok(Stmt::Break { span: tok.span })
@@ -206,19 +268,72 @@ impl<'a, 'src> Parser<'a, 'src> {
                 Ok(Stmt::Continue { span: tok.span })
             }
             TokenKind::Return => self.parse_return(),
-            TokenKind::Ident => {
-                if let Some(assign_op) = self.peek_assign_op_at(1) {
-                    self.parse_assign(assign_op)
-                } else {
-                    let expr = self.parse_expr()?;
-                    let span = expr.span;
-                    Ok(Stmt::Expr { expr, span })
-                }
-            }
             _ => {
-                let expr = self.parse_expr()?;
-                let span = expr.span;
-                Ok(Stmt::Expr { expr, span })
+                let lhs = self.parse_expr()?;
+                if let Some(op) = self.peek_assign_op() {
+                    self.advance();
+                    self.skip_newlines();
+                    let value = self.parse_expr()?;
+                    let span = lhs.span.merge(value.span);
+                    match lhs.kind {
+                        ExprKind::Ident(target) => Ok(Stmt::Assign {
+                            target,
+                            target_span: lhs.span,
+                            op,
+                            value,
+                            span,
+                        }),
+                        ExprKind::Field {
+                            object,
+                            field,
+                            field_span,
+                        } => {
+                            let ExprKind::Ident(obj_name) = object.kind else {
+                                return Err(ParseError {
+                                    message: "field assignment target must be a variable"
+                                        .to_string(),
+                                    label: "assign to `<var>.field` directly".to_string(),
+                                    span: object.span,
+                                });
+                            };
+                            Ok(Stmt::FieldAssign {
+                                object: obj_name,
+                                object_span: object.span,
+                                field,
+                                field_span,
+                                op,
+                                value,
+                                span,
+                            })
+                        }
+                        ExprKind::Index { target, index } => {
+                            let ExprKind::Ident(target_name) = target.kind else {
+                                return Err(ParseError {
+                                    message: "index assignment target must be a variable"
+                                        .to_string(),
+                                    label: "assign to `<var>[index]` directly".to_string(),
+                                    span: target.span,
+                                });
+                            };
+                            Ok(Stmt::IndexAssign {
+                                target: target_name,
+                                target_span: target.span,
+                                index: *index,
+                                op,
+                                value,
+                                span,
+                            })
+                        }
+                        _ => Err(ParseError {
+                            message: "invalid assignment target".to_string(),
+                            label: "cannot assign to this expression".to_string(),
+                            span: lhs.span,
+                        }),
+                    }
+                } else {
+                    let span = lhs.span;
+                    Ok(Stmt::Expr { expr: lhs, span })
+                }
             }
         }
     }
@@ -250,21 +365,6 @@ impl<'a, 'src> Parser<'a, 'src> {
         })
     }
 
-    fn parse_assign(&mut self, op: Option<BinaryOp>) -> Result<Stmt, ParseError> {
-        let (target, target_span) = self.expect_ident("expected variable name")?;
-        self.advance(); // consume `=` or `+=`, etc.
-        self.skip_newlines();
-        let value = self.parse_expr()?;
-        let span = target_span.merge(value.span);
-        Ok(Stmt::Assign {
-            target,
-            target_span,
-            op,
-            value,
-            span,
-        })
-    }
-
     fn parse_while(&mut self) -> Result<Stmt, ParseError> {
         let kw = self.expect(&TokenKind::While, "expected `while`")?;
         let cond = self.parse_expr()?;
@@ -272,6 +372,23 @@ impl<'a, 'src> Parser<'a, 'src> {
         let body = self.parse_block()?;
         let span = kw.span.merge(body.span);
         Ok(Stmt::While { cond, body, span })
+    }
+
+    fn parse_for(&mut self) -> Result<Stmt, ParseError> {
+        let kw = self.expect(&TokenKind::For, "expected `for`")?;
+        let (var, var_span) = self.expect_ident("expected loop variable name")?;
+        self.expect(&TokenKind::In, "expected `in` after loop variable")?;
+        let iter = self.parse_expr()?;
+        self.skip_newlines();
+        let body = self.parse_block()?;
+        let span = kw.span.merge(body.span);
+        Ok(Stmt::For {
+            var,
+            var_span,
+            iter,
+            body,
+            span,
+        })
     }
 
     fn parse_return(&mut self) -> Result<Stmt, ParseError> {
@@ -297,11 +414,26 @@ impl<'a, 'src> Parser<'a, 'src> {
 
         loop {
             if self.check(&TokenKind::LParen) {
-                let l_bp = 13;
-                if l_bp < min_bp {
+                if 13 < min_bp {
                     break;
                 }
                 lhs = self.parse_call(lhs)?;
+                continue;
+            }
+
+            if self.check(&TokenKind::LBracket) {
+                if 13 < min_bp {
+                    break;
+                }
+                lhs = self.parse_index(lhs)?;
+                continue;
+            }
+
+            if self.check(&TokenKind::Dot) {
+                if 13 < min_bp {
+                    break;
+                }
+                lhs = self.parse_dot(lhs)?;
                 continue;
             }
 
@@ -361,6 +493,11 @@ impl<'a, 'src> Parser<'a, 'src> {
                     span: tok.span,
                 })
             }
+            TokenKind::String => {
+                self.advance();
+                self.parse_string_token(tok.slice, tok.span)
+            }
+            TokenKind::LBracket => self.parse_list_literal(),
             TokenKind::Ident => {
                 self.advance();
                 Ok(Expr {
@@ -407,6 +544,155 @@ impl<'a, 'src> Parser<'a, 'src> {
         }
     }
 
+    fn parse_list_literal(&mut self) -> Result<Expr, ParseError> {
+        let open = self.expect(&TokenKind::LBracket, "expected `[`")?;
+        self.skip_newlines();
+        let mut items = Vec::new();
+        if !self.check(&TokenKind::RBracket) {
+            loop {
+                self.skip_newlines();
+                items.push(self.parse_expr()?);
+                self.skip_newlines();
+                if self.match_kind(&TokenKind::Comma) {
+                    self.skip_newlines();
+                    if self.check(&TokenKind::RBracket) {
+                        break;
+                    }
+                } else {
+                    break;
+                }
+            }
+        }
+        let close = self.expect(&TokenKind::RBracket, "expected `]` after list items")?;
+        Ok(Expr {
+            kind: ExprKind::List(items),
+            span: open.span.merge(close.span),
+        })
+    }
+
+    fn parse_string_token(&self, slice: &str, span: Span) -> Result<Expr, ParseError> {
+        let inner = &slice[1..slice.len() - 1];
+        let base_offset = span.start + 1;
+        let bytes = inner.as_bytes();
+        let mut parts: Vec<StrPart> = Vec::new();
+        let mut cur = String::new();
+        let mut i = 0;
+
+        while i < bytes.len() {
+            let b = bytes[i];
+            if b == b'\\' {
+                if i + 1 >= bytes.len() {
+                    return Err(ParseError {
+                        message: "trailing backslash in string literal".to_string(),
+                        label: "incomplete escape sequence".to_string(),
+                        span,
+                    });
+                }
+                let esc = bytes[i + 1];
+                let ch = match esc {
+                    b'n' => '\n',
+                    b'r' => '\r',
+                    b't' => '\t',
+                    b'\\' => '\\',
+                    b'"' => '"',
+                    b'{' => '{',
+                    b'}' => '}',
+                    other => {
+                        return Err(ParseError {
+                            message: format!("unknown escape sequence `\\{}`", other as char),
+                            label: "invalid escape".to_string(),
+                            span: Span::new(base_offset + i, base_offset + i + 2),
+                        });
+                    }
+                };
+                cur.push(ch);
+                i += 2;
+                continue;
+            }
+
+            if b == b'{' {
+                if !cur.is_empty() {
+                    parts.push(StrPart::Literal(std::mem::take(&mut cur)));
+                }
+                let expr_start = i + 1;
+                let mut j = expr_start;
+                let mut depth = 1usize;
+                let mut in_str = false;
+                while j < bytes.len() && depth > 0 {
+                    let cb = bytes[j];
+                    if in_str {
+                        if cb == b'\\' {
+                            j += 2;
+                            continue;
+                        }
+                        if cb == b'"' {
+                            in_str = false;
+                        }
+                        j += 1;
+                    } else {
+                        match cb {
+                            b'"' => in_str = true,
+                            b'{' => depth += 1,
+                            b'}' => depth -= 1,
+                            _ => {}
+                        }
+                        if depth > 0 {
+                            j += 1;
+                        }
+                    }
+                }
+                if depth != 0 {
+                    return Err(ParseError {
+                        message: "unclosed `{` in string interpolation".to_string(),
+                        label: "missing `}`".to_string(),
+                        span: Span::new(base_offset + i, span.end),
+                    });
+                }
+
+                let expr_src = &inner[expr_start..j];
+                let expr_abs_offset = base_offset + expr_start;
+                if expr_src.trim().is_empty() {
+                    return Err(ParseError {
+                        message: "empty interpolation `{}` in string".to_string(),
+                        label: "expected an expression inside `{}`".to_string(),
+                        span: Span::new(base_offset + i, base_offset + j + 1),
+                    });
+                }
+                let expr = parse_interpolated_expr(expr_src, expr_abs_offset)?;
+                parts.push(StrPart::Expr(expr));
+                i = j + 1;
+                continue;
+            }
+
+            if b == b'}' {
+                return Err(ParseError {
+                    message: "unmatched `}` in string literal".to_string(),
+                    label: "use `\\}` for a literal `}`".to_string(),
+                    span: Span::new(base_offset + i, base_offset + i + 1),
+                });
+            }
+
+            let ch = inner[i..].chars().next().expect("valid utf8 boundary");
+            cur.push(ch);
+            i += ch.len_utf8();
+        }
+
+        if parts.is_empty() {
+            Ok(Expr {
+                kind: ExprKind::Str(cur),
+                span,
+            })
+        } else {
+            if !cur.is_empty() {
+                parts.push(StrPart::Literal(cur));
+            }
+            Ok(Expr {
+                kind: ExprKind::StrInterp(parts),
+                span,
+            })
+        }
+    }
+
     fn parse_if_expr(&mut self) -> Result<Expr, ParseError> {
         let if_tok = self.expect(&TokenKind::If, "expected `if`")?;
         let cond = self.parse_expr()?;
@@ -442,6 +728,18 @@ impl<'a, 'src> Parser<'a, 'src> {
     }
 
     fn parse_call(&mut self, callee: Expr) -> Result<Expr, ParseError> {
+        let (args, close_span) = self.parse_arg_list()?;
+        let span = callee.span.merge(close_span);
+        Ok(Expr {
+            kind: ExprKind::Call {
+                callee: Box::new(callee),
+                args,
+            },
+            span,
+        })
+    }
+
+    fn parse_arg_list(&mut self) -> Result<(Vec<Expr>, Span), ParseError> {
         self.expect(&TokenKind::LParen, "expected `(`")?;
         self.skip_newlines();
         let mut args = Vec::new();
@@ -461,18 +759,55 @@ impl<'a, 'src> Parser<'a, 'src> {
             }
         }
         let close = self.expect(&TokenKind::RParen, "expected `)` after arguments")?;
-        let span = callee.span.merge(close.span);
+        Ok((args, close.span))
+    }
+
+    fn parse_index(&mut self, target: Expr) -> Result<Expr, ParseError> {
+        self.expect(&TokenKind::LBracket, "expected `[`")?;
+        self.skip_newlines();
+        let index = self.parse_expr()?;
+        self.skip_newlines();
+        let close = self.expect(&TokenKind::RBracket, "expected `]` after index")?;
+        let span = target.span.merge(close.span);
         Ok(Expr {
-            kind: ExprKind::Call {
-                callee: Box::new(callee),
-                args,
+            kind: ExprKind::Index {
+                target: Box::new(target),
+                index: Box::new(index),
             },
             span,
         })
     }
 
-    fn peek_assign_op_at(&self, offset: usize) -> Option<Option<BinaryOp>> {
-        let tok = self.tokens.get(self.pos + offset)?;
+    fn parse_dot(&mut self, object: Expr) -> Result<Expr, ParseError> {
+        self.expect(&TokenKind::Dot, "expected `.`")?;
+        let (name, name_span) = self.expect_ident("expected field or method name after `.`")?;
+        if self.check(&TokenKind::LParen) {
+            let (args, close_span) = self.parse_arg_list()?;
+            let span = object.span.merge(close_span);
+            Ok(Expr {
+                kind: ExprKind::MethodCall {
+                    receiver: Box::new(object),
+                    method: name,
+                    method_span: name_span,
+                    args,
+                },
+                span,
+            })
+        } else {
+            let span = object.span.merge(name_span);
+            Ok(Expr {
+                kind: ExprKind::Field {
+                    object: Box::new(object),
+                    field: name,
+                    field_span: name_span,
+                },
+                span,
+            })
+        }
+    }
+
+    fn peek_assign_op(&self) -> Option<Option<BinaryOp>> {
+        let tok = self.peek()?;
         match tok.kind {
             TokenKind::Eq => Some(None),
             TokenKind::PlusEq => Some(Some(BinaryOp::Add)),
@@ -608,11 +943,121 @@ impl<'a, 'src> Parser<'a, 'src> {
     }
 }
 
+fn parse_interpolated_expr(expr_src: &str, offset: usize) -> Result<Expr, ParseError> {
+    let tokens = lex(expr_src).map_err(|errs| {
+        let e = &errs[0];
+        ParseError {
+            message: e.message.clone(),
+            label: e.message.clone(),
+            span: e.span.offset(offset),
+        }
+    })?;
+    let mut sub = Parser {
+        tokens: &tokens,
+        pos: 0,
+        source_len: expr_src.len(),
+    };
+    sub.skip_newlines();
+    let expr = sub.parse_expr().map_err(|e| ParseError {
+        message: e.message,
+        label: e.label,
+        span: e.span.offset(offset),
+    })?;
+    sub.skip_newlines();
+    if !sub.is_eof() {
+        return Err(ParseError {
+            message: "unexpected tokens inside string interpolation".to_string(),
+            label: "expected `}` here".to_string(),
+            span: sub.current_span().offset(offset),
+        });
+    }
+    Ok(shift_expr_spans(expr, offset))
+}
+
+fn shift_expr_spans(mut expr: Expr, offset: usize) -> Expr {
+    expr.span = expr.span.offset(offset);
+    expr.kind = match expr.kind {
+        ExprKind::Unary { op, expr: inner } => ExprKind::Unary {
+            op,
+            expr: Box::new(shift_expr_spans(*inner, offset)),
+        },
+        ExprKind::Binary { op, lhs, rhs } => ExprKind::Binary {
+            op,
+            lhs: Box::new(shift_expr_spans(*lhs, offset)),
+            rhs: Box::new(shift_expr_spans(*rhs, offset)),
+        },
+        ExprKind::Call { callee, args } => ExprKind::Call {
+            callee: Box::new(shift_expr_spans(*callee, offset)),
+            args: args
+                .into_iter()
+                .map(|a| shift_expr_spans(a, offset))
+                .collect(),
+        },
+        ExprKind::MethodCall {
+            receiver,
+            method,
+            method_span,
+            args,
+        } => ExprKind::MethodCall {
+            receiver: Box::new(shift_expr_spans(*receiver, offset)),
+            method,
+            method_span: method_span.offset(offset),
+            args: args
+                .into_iter()
+                .map(|a| shift_expr_spans(a, offset))
+                .collect(),
+        },
+        ExprKind::Field {
+            object,
+            field,
+            field_span,
+        } => ExprKind::Field {
+            object: Box::new(shift_expr_spans(*object, offset)),
+            field,
+            field_span: field_span.offset(offset),
+        },
+        ExprKind::Index { target, index } => ExprKind::Index {
+            target: Box::new(shift_expr_spans(*target, offset)),
+            index: Box::new(shift_expr_spans(*index, offset)),
+        },
+        ExprKind::List(items) => ExprKind::List(
+            items
+                .into_iter()
+                .map(|it| shift_expr_spans(it, offset))
+                .collect(),
+        ),
+        ExprKind::StrInterp(parts) => ExprKind::StrInterp(
+            parts
+                .into_iter()
+                .map(|p| match p {
+                    StrPart::Literal(s) => StrPart::Literal(s),
+                    StrPart::Expr(e) => StrPart::Expr(shift_expr_spans(e, offset)),
+                })
+                .collect(),
+        ),
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => ExprKind::If {
+            cond: Box::new(shift_expr_spans(*cond, offset)),
+            then_block,
+            else_branch,
+        },
+        ExprKind::Grouping(inner) => ExprKind::Grouping(Box::new(shift_expr_spans(*inner, offset))),
+        other => other,
+    };
+    expr
+}
+
 fn stmt_span(stmt: &Stmt) -> Span {
     match stmt {
         Stmt::Let { span, .. }
         | Stmt::Assign { span, .. }
+        | Stmt::FieldAssign { span, .. }
+        | Stmt::IndexAssign { span, .. }
         | Stmt::While { span, .. }
+        | Stmt::For { span, .. }
         | Stmt::Break { span }
         | Stmt::Continue { span }
         | Stmt::Return { span, .. }

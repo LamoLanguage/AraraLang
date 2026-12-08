@@ -8,6 +8,23 @@ pub struct Program {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Item {
     Function(Function),
+    Struct(StructDef),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StructDef {
+    pub name: String,
+    pub name_span: Span,
+    pub fields: Vec<StructField>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StructField {
+    pub name: String,
+    pub name_span: Span,
+    pub ty: TypeRef,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,8 +46,14 @@ pub struct Param {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TypeRefKind {
+    Named(String),
+    List(Box<TypeRef>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TypeRef {
-    pub name: String,
+    pub kind: TypeRefKind,
     pub span: Span,
 }
 
@@ -57,8 +80,32 @@ pub enum Stmt {
         value: Expr,
         span: Span,
     },
+    FieldAssign {
+        object: String,
+        object_span: Span,
+        field: String,
+        field_span: Span,
+        op: Option<BinaryOp>,
+        value: Expr,
+        span: Span,
+    },
+    IndexAssign {
+        target: String,
+        target_span: Span,
+        index: Expr,
+        op: Option<BinaryOp>,
+        value: Expr,
+        span: Span,
+    },
     While {
         cond: Expr,
+        body: Block,
+        span: Span,
+    },
+    For {
+        var: String,
+        var_span: Span,
+        iter: Expr,
         body: Block,
         span: Span,
     },
@@ -85,9 +132,18 @@ pub struct Expr {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StrPart {
+    Literal(String),
+    Expr(Expr),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExprKind {
     Int(i64),
     Bool(bool),
+    Str(String),
+    StrInterp(Vec<StrPart>),
+    List(Vec<Expr>),
     Ident(String),
     Unary {
         op: UnaryOp,
@@ -101,6 +157,21 @@ pub enum ExprKind {
     Call {
         callee: Box<Expr>,
         args: Vec<Expr>,
+    },
+    MethodCall {
+        receiver: Box<Expr>,
+        method: String,
+        method_span: Span,
+        args: Vec<Expr>,
+    },
+    Field {
+        object: Box<Expr>,
+        field: String,
+        field_span: Span,
+    },
+    Index {
+        target: Box<Expr>,
+        index: Box<Expr>,
     },
     If {
         cond: Box<Expr>,

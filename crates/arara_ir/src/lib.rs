@@ -2,8 +2,8 @@ pub mod ir;
 pub mod lower;
 
 pub use ir::{
-    BasicBlock, BlockId, Inst, IrBinOp, IrCmpOp, IrFunction, IrModule, IrType, Terminator,
-    ValueId, VarId,
+    BasicBlock, BlockId, Inst, IrBinOp, IrCmpOp, IrFunction, IrModule, IrStructDef, IrType,
+    Terminator, ValueId, VarId,
 };
 pub use lower::lower_program;
 
@@ -46,5 +46,37 @@ fn main() {
         let rendered = ir.to_string();
         assert!(rendered.contains("brif "));
         assert!(rendered.contains("jmp "));
+    }
+
+    #[test]
+    fn lowers_strings_lists_and_structs_with_rc() {
+        let src = r#"
+struct User {
+    name: str
+    age: int
+}
+
+fn greeting(u: User) -> str {
+    "Hi {u.name} ({u.age})"
+}
+
+fn main() {
+    var users = [User("Ana", 30)]
+    users.push(User("Leo", 15))
+    for u in users {
+        print(greeting(u))
+    }
+}
+"#;
+        let program = parse_source(src).unwrap();
+        let typed = check_program(&program).unwrap();
+        let ir = lower_program(&typed);
+        let rendered = ir.to_string();
+        assert!(rendered.contains("struct.new"));
+        assert!(rendered.contains("list.push"));
+        assert!(rendered.contains("list.cow"));
+        assert!(rendered.contains("retain "));
+        assert!(rendered.contains("release "));
+        assert!(rendered.contains("str.concat"));
     }
 }

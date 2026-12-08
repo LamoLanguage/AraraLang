@@ -5,8 +5,8 @@ pub mod parser;
 pub mod span;
 
 pub use ast::{
-    BinaryOp, Block, ElseBranch, Expr, ExprKind, Function, Item, Param, Program, Stmt, TypeRef,
-    UnaryOp,
+    BinaryOp, Block, ElseBranch, Expr, ExprKind, Function, Item, Param, Program, Stmt, StrPart,
+    StructDef, StructField, TypeRef, TypeRefKind, UnaryOp,
 };
 pub use diagnostics::render_diagnostic;
 pub use lexer::{LexError, Token, TokenKind, lex};
@@ -163,7 +163,9 @@ mod tests {
         let src = "print((2 + 3) * -4)";
         let program = parse_source(src).expect("should parse bare statement");
         assert_eq!(program.items.len(), 1);
-        let Item::Function(f) = &program.items[0];
+        let Item::Function(f) = &program.items[0] else {
+            panic!("expected Function");
+        };
         assert_eq!(f.name, "main");
         assert_eq!(f.body.stmts.len(), 1);
     }
@@ -205,6 +207,35 @@ fn abs(x: int) -> int {
 "#;
         let program = parse_source(src).expect("should parse else on newline");
         assert_eq!(program.items.len(), 1);
+    }
+
+    #[test]
+    fn parses_structs_lists_for_and_string_interp() {
+        let src = r#"
+struct User {
+    name: str
+    age: int
+}
+
+fn greet(u: User) -> str {
+    "Hello, {u.name}!"
+}
+
+fn main() {
+    let users = [User("Ana", 30), User("Leo", 15)]
+    var adults = 0
+
+    for u in users {
+        if u.age >= 18 {
+            print(greet(u))
+            adults += 1
+        }
+    }
+    print("Adults: {adults}")
+}
+"#;
+        let program = parse_source(src).expect("should parse milestone 3 syntax");
+        assert_eq!(program.items.len(), 3);
     }
 
     #[test]

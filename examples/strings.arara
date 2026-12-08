@@ -1,0 +1,13 @@
+fn main() {
+    let name = "Arara"
+    let version = 3
+
+    print("Hello, {name}!")
+    print("Milestone {version} with {2 + 3} features")
+
+    let greeting = "Hello" + ", " + "world"
+    print(greeting)
+    print(greeting.len())
+    print(greeting == "Hello, world")
+    print(greeting.is_empty())
+}

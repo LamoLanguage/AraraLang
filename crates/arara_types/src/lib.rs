@@ -3,9 +3,9 @@ pub mod types;
 
 pub use checker::{
     LocalVarId, TypeError, TypedBlock, TypedExpr, TypedExprKind, TypedFunction, TypedParam,
-    TypedProgram, TypedStmt, check_program,
+    TypedProgram, TypedStmt, TypedStrPart, TypedStructDef, TypedStructField, check_program,
 };
-pub use types::Type;
+pub use types::{StructId, Type};
 
 #[cfg(test)]
 mod tests {
@@ -45,6 +45,37 @@ fn main() {
     }
 
     #[test]
+    fn checks_milestone_3_users_example() {
+        let src = r#"
+struct User {
+    name: str
+    age: int
+}
+
+fn greet(u: User) -> str {
+    "Hello, {u.name}!"
+}
+
+fn main() {
+    let users = [User("Ana", 30), User("Leo", 15)]
+    var adults = 0
+
+    for u in users {
+        if u.age >= 18 {
+            print(greet(u))
+            adults += 1
+        }
+    }
+    print("Adults: {adults}")
+}
+"#;
+        let program = parse_source(src).unwrap();
+        let typed = check_program(&program).expect("should typecheck milestone 3 sample");
+        assert_eq!(typed.structs.len(), 1);
+        assert_eq!(typed.functions.len(), 2);
+    }
+
+    #[test]
     fn rejects_assign_to_immutable_let() {
         let src = "fn main() {\n    let x = 1\n    x = 2\n}";
         let program = parse_source(src).unwrap();
@@ -55,11 +86,21 @@ fn main() {
     }
 
     #[test]
+    fn rejects_push_on_immutable_list() {
+        let src = "fn main() {\n    let xs = [1, 2]\n    xs.push(3)\n}";
+        let program = parse_source(src).unwrap();
+        let errs = check_program(&program).unwrap_err();
+        assert!(errs
+            .iter()
+            .any(|e| e.message.contains("immutable list `xs`")));
+    }
+
+    #[test]
     fn rejects_break_outside_loop() {
         let src = "fn main() {\n    break\n}";
         let program = parse_source(src).unwrap();
         let errs = check_program(&program).unwrap_err();
-        assert!(errs.iter().any(|e| e.message.contains("outside of a `while` loop")));
+        assert!(errs.iter().any(|e| e.message.contains("outside of a loop")));
     }
 
     #[test]

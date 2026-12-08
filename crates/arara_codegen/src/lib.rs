@@ -13,6 +13,7 @@ mod tests {
     #[test]
     fn emits_non_empty_object_file() {
         let ir = IrModule {
+            structs: Vec::new(),
             functions: vec![IrFunction {
                 name: "main".to_string(),
                 params: Vec::new(),
